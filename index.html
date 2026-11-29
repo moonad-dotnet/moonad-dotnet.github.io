@@ -296,7 +296,7 @@ Let’s see `Bind` in action with one of the most known monad, the `Option<T>` t
 ```c#
 var value = obj.Method() //returns 50
                .ToOption<int>()
-               .Bind((v) => v > 0 ? "Higher than zero!" : "Lower or equals zero!")
+               .Bind((v) => Option.Some(v > 0 ? "Higher than zero!" : "Lower or equals zero!"))
                .Contains("Higher than zero!");
 Console.WriteLine(value);
 //true
@@ -343,6 +343,147 @@ PM> Install-Package Moonad
 
 Since our main goal is to protect the user from `NullReferenceException` we strongly recommend the use of [Nullable Reference Types](https://learn.microsoft.com/en-us/dotnet/csharp/language-reference/builtin-types/nullable-reference-types) on any project which uses this lib.
 </script>
+<script type="text/plain" id="d:migration">
+# Migrating to 6.0
+
+Moonad 6.0 brings the API closer to F#, removes conversions that could fail without warning and makes `Choice` allocation-free. Some of these changes break source compatibility. This page lists each one with the code to use instead.
+
+#### Conversions that can fail are explicit
+
+Getting the value out of an `Option<T>`, `ValueOption<T>`, `Result` or `Choice` can throw, so these conversions now require a cast. Conversions into the types are still implicit.
+
+```c#
+Option<int> option = 10;          // still implicit
+int value = (int)option;          // 5.x: int value = option;
+int same = option.Get();          // or use Get()
+
+Result<int, string> result = 1;
+int ok = (int)result;             // 5.x: int ok = result;
+
+Choice<int, string> choice = 12;
+int number = (int)choice;         // 5.x: int number = choice;
+```
+
+As a bonus, `Option<bool>` and `ValueOption<bool>` can now be used in conditions such as `if(option)`, which didn’t compile before.
+
+#### Result<TError> no longer converts from bool
+
+The conversion threw for `false` and was ambiguous for `Result<bool>`.
+
+```c#
+// 5.x
+Result<IError> result = true;
+
+// 6.0
+var result = Result<IError>.Ok();
+```
+
+#### Map takes a plain function
+
+`Map` now works as in F#: it receives a function from `T` to `U` and wraps the result for you. To chain a function that already returns an Option or Result, use `Bind`.
+
+```c#
+// 5.x
+option.Map(x => Option.Some(x * 2));
+result.Map(x => Result<int, IError>.Ok(x * 2));
+
+// 6.0
+option.Map(x => x * 2);
+result.Map(x => x * 2);
+result.MapError(e => e.ToString());
+```
+
+`Map2` and `Map3` accept Options of different types, and `ValueOption<T>` gained `Map3`.
+
+```c#
+Option<int> quantity = 2;
+Option<string> product = "apples";
+var label = quantity.Map2(product, (q, p) => $"{q} {p}");
+```
+
+#### Filter receives the value
+
+```c#
+// 5.x
+option.Filter(o => o.Get() > 0);
+
+// 6.0
+option.Filter(x => x > 0);
+```
+
+#### Result.ToArray returns a typed array
+
+`Result<TResult, TError>.ToArray()` returns `TResult[]` instead of `Array`.
+
+#### State methods work on the instance
+
+Instance methods no longer take the State they operate on as a parameter.
+
+```c#
+// 5.x
+state.Map(f, state);
+state.Bind(f, state);
+x.Map2(f, x, y);
+x.Zip(x, y);
+body.TryFinally(body, cleanup);
+body.TryWith(body, handler);
+
+// 6.0
+state.Map(f);
+state.Bind(f);
+x.Map2(y, f);
+x.Zip(y);
+body.TryFinally(cleanup);
+body.TryWith(handler);
+```
+
+Methods that didn’t need an existing State moved to the static class `State`: `Get`, `Gets`, `Put`, `Modify`, `Delay`, `Throw`, `Kleisli` and `Using`. The new `State.Return` creates a State from a value.
+
+```c#
+// 5.x
+anyState.Get();
+anyState.Put(10);
+anyState.Modify(s => s + 1);
+anyState.Using(resource, body);
+
+// 6.0
+State.Get<int>();
+State.Put(10);
+State.Modify<int>(s => s + 1);
+State.Using(resource, body);
+```
+
+`State.Using` also has an overload that receives a factory and creates a new resource on every run.
+
+#### Choice.Chosen is a property
+
+`Chosen` is now a nullable property that allocates when read. Prefer the new `Match` method:
+
+```c#
+// 5.x
+if (choice.Chosen is Choice<int> number) { ... }
+
+// 6.0
+choice.Match(
+    number => ...,
+    text => ...);
+```
+
+#### Other changes
+
+- `Option` is a static class.
+- `OptionException`, `ValueOptionException`, `ChoiceValueException`, `ResultValueException` and `ErrorValueException` derive from `InvalidOperationException`.
+- `Option<T>` implements `IEquatable<Option<T>>`, and `==` accepts `null`.
+- `ValueOption.Flatten` can be called on any expression, e.g. `GetOption().Flatten()`.
+- `GetHashCode` no longer throws on `default` Result instances.
+
+#### Known limitations
+
+- `Result<T, T>` and `Choice<T, T>` can’t use the implicit conversions, which are ambiguous. Use `Ok` and `Error` for results.
+- `(bool)option` is ambiguous for `Option<bool>`; use `Get()`.
+- C# doesn’t allow conversions to interface types, so read an interface-typed error with `ErrorValue`.
+- If your namespace ends with `State`, refer to the static class as `Moonad.State`.
+</script>
 <script type="text/plain" id="d:choice">
 # Choice
 
@@ -354,18 +495,18 @@ Let’s see how `Choice<T1, T2, T3>` can help.
 public Option<User> GetUser(string input)
 {
     Choice<Email, Identifier, InvalidKey> key = ExtractKey(input);
-    return key switch
-    {
-        Email => users.GetByEmail(key),
-        Identifier => users.GetByIdentifier(key),
-        InvalidKey => Option.None<User>()
-    }
+    return key.Match(
+        email => users.GetByEmail(email),
+        identifier => users.GetByIdentifier(identifier),
+        invalid => Option.None<User>());
 }
 ```
 
-The method `ExtractKey` will try to convert the input to one of the two valid identifiers and if it couldn’t it will return a type to express it. Then once with a valid key it will try to get the user identifier and perform the search for it in the database.
+The method `ExtractKey` will try to convert the input to one of the two valid identifiers and if it couldn’t it will return a type to express it. Then `Match` calls the function that corresponds to the chosen type, so every possibility must be handled.
 
-> **Info:** different from the other monads, which have a `Flatten` method, `Choice` doesn’t. Does it mean `Choice` isn’t a monad? Far from it! Here the `Flatten` method is replaced by an implicit operator to allow accessing the inner value as so as `Flatten` would do.
+> **Info:** different from the other monads, which have a `Flatten` method, `Choice` doesn’t. Does it mean `Choice` isn’t a monad? Far from it! Here the `Flatten` method is replaced by `Match` and by explicit conversions to each inner type.
+
+> **Info:** since version 6.0 a `Choice` stores the chosen value without boxing, so creating, comparing and matching choices doesn’t allocate memory.
 
 Here is the list of available `Choice` types:
 
@@ -381,9 +522,9 @@ Choice is a type which acts as a bag for one of two types. It’s not specialize
 
 #### Operators
 
-##### Implicit T1
+##### Implicit Choice<T1, T2> (T1)
 
-Allows the client to get the value of T1 when it was chosen.
+Creates a Choice holding a `T1`.
 
 ```c#
 Choice<int, string> choice = 12;
@@ -391,15 +532,90 @@ Console.WriteLine(choice);
 //12
 ```
 
-##### Implicit T2
+##### Implicit Choice<T1, T2> (T2)
 
-Allows the client to get the value of T2 when it was chosen.
+Creates a Choice holding a `T2`.
 
 ```c#
 Choice<int, string> choice = "Twelve";
 Console.WriteLine(choice);
 //Twelve
 ```
+
+##### Explicit T1, T2
+
+Returns the value of the requested type when it is the chosen one, otherwise throws a `ChoiceValueException`. These conversions are explicit because they can fail.
+
+```c#
+Choice<int, string> choice = 12;
+var number = (int)choice;
+//12
+var text = (string)choice;
+//throws ChoiceValueException
+```
+
+##### == and !=
+
+Two choices are equal when the same type was chosen and both values are equal.
+
+```c#
+Choice<int, string> left = 12;
+Choice<int, string> right = 12;
+Console.WriteLine(left == right);
+//True
+```
+
+#### Properties
+
+##### Chosen
+
+Returns the chosen value wrapped in a `Choice<T>`, or `null` for a `default` instance. Reading it allocates memory, so prefer `Match` in performance-critical code.
+
+```c#
+Choice<int, string> choice = "Twelve";
+if (choice.Chosen is Choice<string> chosen)
+    Console.WriteLine((string)chosen);
+//Twelve
+```
+
+#### Methods
+
+##### Match<TResult> (Func<T1, TResult>, Func<T2, TResult>)
+
+Calls the function that corresponds to the chosen type and returns its result. Throws a `ChoiceValueException` for a `default` instance.
+
+```c#
+Choice<int, string> choice = 12;
+var description = choice.Match(
+    n => $"A number: {n}",
+    t => $"A text: {t}");
+Console.WriteLine(description);
+//A number: 12
+```
+
+##### Match (Action<T1>, Action<T2>)
+
+Executes the action that corresponds to the chosen type. Throws a `ChoiceValueException` for a `default` instance.
+
+```c#
+Choice<int, string> choice = "Twelve";
+choice.Match(
+    number => Console.WriteLine($"First: {number}"),
+    text => Console.WriteLine($"Second: {text}"));
+//Second: Twelve
+```
+
+##### ToString
+
+Returns the chosen value as a string, or an empty string for a `default` instance.
+
+```c#
+Choice<int, string> choice = 12;
+Console.WriteLine(choice.ToString());
+//12
+```
+
+> **Info:** when two type arguments are the same type, as in `Choice<int, int>`, the constructors and the implicit conversions are ambiguous and won’t compile.
 </script>
 <script type="text/plain" id="d:choice/choicet3">
 # Choice<T1, T2, T3>
@@ -408,44 +624,123 @@ This is a type which acts as a bag for one of three types.
 
 #### Operators
 
-##### Implicit T1
+##### Implicit Choice<T1, T2, T3> (T1)
 
-Allows the client to get the value of T1 when it was chosen.
+Creates a Choice holding a `T1`.
 
 ```c#
-Choice<int, string> choice = 12;
+Choice<int, string, bool> choice = 12;
 Console.WriteLine(choice);
 //12
 ```
 
-##### Implicit T2
+##### Implicit Choice<T1, T2, T3> (T2)
 
-Allows the client to get the value of T2 when it was chosen.
+Creates a Choice holding a `T2`.
 
 ```c#
-Choice<int, string> choice = "Twelve";
+Choice<int, string, bool> choice = "Twelve";
 Console.WriteLine(choice);
 //Twelve
 ```
 
-##### Implicit T3
+##### Implicit Choice<T1, T2, T3> (T3)
 
-Allows the client to get the value of T3 when it was chosen.
+Creates a Choice holding a `T3`.
 
 ```c#
 Choice<int, string, bool> choice = false;
 Console.WriteLine(choice);
-//false
+//False
 ```
+
+##### Explicit T1, T2, T3
+
+Returns the value of the requested type when it is the chosen one, otherwise throws a `ChoiceValueException`. These conversions are explicit because they can fail.
+
+```c#
+Choice<int, string, bool> choice = 12;
+var number = (int)choice;
+//12
+var text = (string)choice;
+//throws ChoiceValueException
+```
+
+##### == and !=
+
+Two choices are equal when the same type was chosen and both values are equal.
+
+```c#
+Choice<int, string, bool> left = 12;
+Choice<int, string, bool> right = 12;
+Console.WriteLine(left == right);
+//True
+```
+
+#### Properties
+
+##### Chosen
+
+Returns the chosen value wrapped in a `Choice<T>`, or `null` for a `default` instance. Reading it allocates memory, so prefer `Match` in performance-critical code.
+
+```c#
+Choice<int, string, bool> choice = "Twelve";
+if (choice.Chosen is Choice<string> chosen)
+    Console.WriteLine((string)chosen);
+//Twelve
+```
+
+#### Methods
+
+##### Match<TResult> (Func<T1, TResult>, Func<T2, TResult>, Func<T3, TResult>)
+
+Calls the function that corresponds to the chosen type and returns its result. Throws a `ChoiceValueException` for a `default` instance.
+
+```c#
+Choice<int, string, bool> choice = 12;
+var description = choice.Match(
+    n => $"A number: {n}",
+    t => $"A text: {t}",
+    f => $"A flag: {f}");
+Console.WriteLine(description);
+//A number: 12
+```
+
+##### Match (Action<T1>, Action<T2>, Action<T3>)
+
+Executes the action that corresponds to the chosen type. Throws a `ChoiceValueException` for a `default` instance.
+
+```c#
+Choice<int, string, bool> choice = "Twelve";
+choice.Match(
+    number => Console.WriteLine($"First: {number}"),
+    text => Console.WriteLine($"Second: {text}"),
+    flag => Console.WriteLine($"Third: {flag}"));
+//Second: Twelve
+```
+
+##### ToString
+
+Returns the chosen value as a string, or an empty string for a `default` instance.
+
+```c#
+Choice<int, string, bool> choice = 12;
+Console.WriteLine(choice.ToString());
+//12
+```
+
+> **Info:** when two type arguments are the same type, as in `Choice<int, int>`, the constructors and the implicit conversions are ambiguous and won’t compile.
 </script>
 <script type="text/plain" id="d:choice/choicet4">
 # Choice<T1, T2, T3, T4>
 
+This is a type which acts as a bag for one of four types.
+
 #### Operators
 
-##### Implicit T1
+##### Implicit Choice<T1, T2, T3, T4> (T1)
 
-Allows the client to get the value of T1 when it was chosen.
+Creates a Choice holding a `T1`.
 
 ```c#
 Choice<Circle, Square, Triangle, Rectangle> choice = new Circle(10);
@@ -453,9 +748,9 @@ Console.WriteLine(choice);
 //This is a Circle with radius 10
 ```
 
-##### Implicit T2
+##### Implicit Choice<T1, T2, T3, T4> (T2)
 
-Allows the client to get the value of T2 when it was chosen.
+Creates a Choice holding a `T2`.
 
 ```c#
 Choice<Circle, Square, Triangle, Rectangle> choice = new Square(20);
@@ -463,9 +758,9 @@ Console.WriteLine(choice);
 //This is a Square with side 20
 ```
 
-##### Implicit T3
+##### Implicit Choice<T1, T2, T3, T4> (T3)
 
-Allows the client to get the value of T3 when it was chosen.
+Creates a Choice holding a `T3`.
 
 ```c#
 Choice<Circle, Square, Triangle, Rectangle> choice = new Triangle(10, 10, 10);
@@ -473,24 +768,105 @@ Console.WriteLine(choice);
 //This is a Triangle with sides 10, 10, 10
 ```
 
-##### Implicit T4
+##### Implicit Choice<T1, T2, T3, T4> (T4)
 
-Allows the client to get the value of T4 when it was chosen.
+Creates a Choice holding a `T4`.
 
 ```c#
 Choice<Circle, Square, Triangle, Rectangle> choice = new Rectangle(10, 20);
 Console.WriteLine(choice);
 //This is a Rectangle with sides 10, 20
 ```
+
+##### Explicit T1, T2, T3, T4
+
+Returns the value of the requested type when it is the chosen one, otherwise throws a `ChoiceValueException`. These conversions are explicit because they can fail.
+
+```c#
+Choice<Circle, Square, Triangle, Rectangle> choice = new Circle(10);
+var circle = (Circle)choice;
+//This is a Circle with radius 10
+var square = (Square)choice;
+//throws ChoiceValueException
+```
+
+##### == and !=
+
+Two choices are equal when the same type was chosen and both values are equal.
+
+```c#
+Choice<Circle, Square, Triangle, Rectangle> left = new Circle(10);
+Choice<Circle, Square, Triangle, Rectangle> right = new Circle(10);
+Console.WriteLine(left == right);
+//True
+```
+
+#### Properties
+
+##### Chosen
+
+Returns the chosen value wrapped in a `Choice<T>`, or `null` for a `default` instance. Reading it allocates memory, so prefer `Match` in performance-critical code.
+
+```c#
+Choice<Circle, Square, Triangle, Rectangle> choice = new Square(20);
+if (choice.Chosen is Choice<Square> chosen)
+    Console.WriteLine((Square)chosen);
+//This is a Square with side 20
+```
+
+#### Methods
+
+##### Match<TResult> (Func<T1, TResult>, Func<T2, TResult>, Func<T3, TResult>, Func<T4, TResult>)
+
+Calls the function that corresponds to the chosen type and returns its result. Throws a `ChoiceValueException` for a `default` instance.
+
+```c#
+Choice<Circle, Square, Triangle, Rectangle> choice = new Circle(10);
+var description = choice.Match(
+    c => "circle",
+    s => "square",
+    t => "triangle",
+    r => "rectangle");
+Console.WriteLine(description);
+//circle
+```
+
+##### Match (Action<T1>, Action<T2>, Action<T3>, Action<T4>)
+
+Executes the action that corresponds to the chosen type. Throws a `ChoiceValueException` for a `default` instance.
+
+```c#
+Choice<Circle, Square, Triangle, Rectangle> choice = new Square(20);
+choice.Match(
+    circle => Console.WriteLine($"First: {circle}"),
+    square => Console.WriteLine($"Second: {square}"),
+    triangle => Console.WriteLine($"Third: {triangle}"),
+    rectangle => Console.WriteLine($"Fourth: {rectangle}"));
+//Second: This is a Square with side 20
+```
+
+##### ToString
+
+Returns the chosen value as a string, or an empty string for a `default` instance.
+
+```c#
+Choice<Circle, Square, Triangle, Rectangle> choice = new Circle(10);
+Console.WriteLine(choice.ToString());
+//This is a Circle with radius 10
+```
+
+> **Info:** when two type arguments are the same type, as in `Choice<int, int>`, the constructors and the implicit conversions are ambiguous and won’t compile.
 </script>
 <script type="text/plain" id="d:choice/choicet5">
 # Choice<T1, T2, T3, T4, T5>
 
+This is a type which acts as a bag for one of five types.
+
 #### Operators
 
-##### Implicit T1
+##### Implicit Choice<T1, T2, T3, T4, T5> (T1)
 
-Allows the client to get the value of T1 when it was chosen.
+Creates a Choice holding a `T1`.
 
 ```c#
 Choice<Circle, Square, Triangle, Rectangle, Hexagon> choice = new Circle(10);
@@ -498,9 +874,9 @@ Console.WriteLine(choice);
 //This is a Circle with radius 10
 ```
 
-##### Implicit T2
+##### Implicit Choice<T1, T2, T3, T4, T5> (T2)
 
-Allows the client to get the value of T2 when it was chosen.
+Creates a Choice holding a `T2`.
 
 ```c#
 Choice<Circle, Square, Triangle, Rectangle, Hexagon> choice = new Square(20);
@@ -508,9 +884,9 @@ Console.WriteLine(choice);
 //This is a Square with side 20
 ```
 
-##### Implicit T3
+##### Implicit Choice<T1, T2, T3, T4, T5> (T3)
 
-Allows the client to get the value of T3 when it was chosen.
+Creates a Choice holding a `T3`.
 
 ```c#
 Choice<Circle, Square, Triangle, Rectangle, Hexagon> choice = new Triangle(10, 10, 10);
@@ -518,9 +894,9 @@ Console.WriteLine(choice);
 //This is a Triangle with sides 10, 10, 10
 ```
 
-##### Implicit T4
+##### Implicit Choice<T1, T2, T3, T4, T5> (T4)
 
-Allows the client to get the value of T4 when it was chosen.
+Creates a Choice holding a `T4`.
 
 ```c#
 Choice<Circle, Square, Triangle, Rectangle, Hexagon> choice = new Rectangle(10, 20);
@@ -528,15 +904,96 @@ Console.WriteLine(choice);
 //This is a Rectangle with sides 10, 20
 ```
 
-##### Implicit T5
+##### Implicit Choice<T1, T2, T3, T4, T5> (T5)
 
-Allows the client to get the value of T5 when it was chosen.
+Creates a Choice holding a `T5`.
 
 ```c#
 Choice<Circle, Square, Triangle, Rectangle, Hexagon> choice = new Hexagon(10);
 Console.WriteLine(choice);
 //This is a Hexagon with sides 10
 ```
+
+##### Explicit T1, T2, T3, T4, T5
+
+Returns the value of the requested type when it is the chosen one, otherwise throws a `ChoiceValueException`. These conversions are explicit because they can fail.
+
+```c#
+Choice<Circle, Square, Triangle, Rectangle, Hexagon> choice = new Circle(10);
+var circle = (Circle)choice;
+//This is a Circle with radius 10
+var square = (Square)choice;
+//throws ChoiceValueException
+```
+
+##### == and !=
+
+Two choices are equal when the same type was chosen and both values are equal.
+
+```c#
+Choice<Circle, Square, Triangle, Rectangle, Hexagon> left = new Circle(10);
+Choice<Circle, Square, Triangle, Rectangle, Hexagon> right = new Circle(10);
+Console.WriteLine(left == right);
+//True
+```
+
+#### Properties
+
+##### Chosen
+
+Returns the chosen value wrapped in a `Choice<T>`, or `null` for a `default` instance. Reading it allocates memory, so prefer `Match` in performance-critical code.
+
+```c#
+Choice<Circle, Square, Triangle, Rectangle, Hexagon> choice = new Square(20);
+if (choice.Chosen is Choice<Square> chosen)
+    Console.WriteLine((Square)chosen);
+//This is a Square with side 20
+```
+
+#### Methods
+
+##### Match<TResult> (Func<T1, TResult>, Func<T2, TResult>, Func<T3, TResult>, Func<T4, TResult>, Func<T5, TResult>)
+
+Calls the function that corresponds to the chosen type and returns its result. Throws a `ChoiceValueException` for a `default` instance.
+
+```c#
+Choice<Circle, Square, Triangle, Rectangle, Hexagon> choice = new Circle(10);
+var description = choice.Match(
+    c => "circle",
+    s => "square",
+    t => "triangle",
+    r => "rectangle",
+    h => "hexagon");
+Console.WriteLine(description);
+//circle
+```
+
+##### Match (Action<T1>, Action<T2>, Action<T3>, Action<T4>, Action<T5>)
+
+Executes the action that corresponds to the chosen type. Throws a `ChoiceValueException` for a `default` instance.
+
+```c#
+Choice<Circle, Square, Triangle, Rectangle, Hexagon> choice = new Square(20);
+choice.Match(
+    circle => Console.WriteLine($"First: {circle}"),
+    square => Console.WriteLine($"Second: {square}"),
+    triangle => Console.WriteLine($"Third: {triangle}"),
+    rectangle => Console.WriteLine($"Fourth: {rectangle}"),
+    hexagon => Console.WriteLine($"Fifth: {hexagon}"));
+//Second: This is a Square with side 20
+```
+
+##### ToString
+
+Returns the chosen value as a string, or an empty string for a `default` instance.
+
+```c#
+Choice<Circle, Square, Triangle, Rectangle, Hexagon> choice = new Circle(10);
+Console.WriteLine(choice.ToString());
+//This is a Circle with radius 10
+```
+
+> **Info:** when two type arguments are the same type, as in `Choice<int, int>`, the constructors and the implicit conversions are ambiguous and won’t compile.
 </script>
 <script type="text/plain" id="d:result">
 # Result
@@ -588,13 +1045,13 @@ public IActionResult Create(CreateUserRequest request)
 {
     var result = UserService.Create(email, cpf, password);
     if(result)
-        return Created(string.Empty, result);
+        return Created(string.Empty, result.ResultValue);
 
-    var conflict = result switch
+    var conflict = result.ErrorValue switch
     {
         AlreadyExistingEmailError => "E-mail already in use.",
         AlreadyExistingIdentifierError => "Identifier already in use."
-    }
+    };
 
     return Conflict(conflict);
 }
@@ -616,7 +1073,7 @@ public Result<ITransferError> Transfer(Money amount, Account source, Account tar
         return new InactiveAccountError();
     ...
 
-    return true;
+    return Result<ITransferError>.Ok();
 }
 ```
 
@@ -700,7 +1157,7 @@ Allows the client to set the TResult value to a Result.
 
 ```c#
 Result<int, IError> result = 1;
-Console.WriteLine(result);
+Console.WriteLine(result.ResultValue);
 //1
 ```
 
@@ -710,29 +1167,33 @@ Allows the client to set the TError value to a Result.
 
 ```c#
 Result<int, IError> result = new CustomError("Error");
-Console.WriteLine(result);
+Console.WriteLine(result.ErrorValue);
 //"Error"
 ```
 
-##### Implicit TResult
+> **Info:** when `TResult` and `TError` are the same type, as in `Result<string, string>`, the implicit conversions are ambiguous. Use `Result<TResult, TError>.Ok` and `Result<TResult, TError>.Error` instead.
 
-Allows the client to get the TResult value from a Result.
+##### Explicit TResult
+
+Allows the client to get the TResult value from a Result. Throws a `ResultValueException` if the Result is an Error. This conversion is explicit because it can fail.
 
 ```c#
 Result<int, IError> result = 1;
-Console.WriteLine(result);
+Console.WriteLine((int)result);
 //1
 ```
 
-##### Implicit TError
+##### Explicit TError
 
-Allows the client to get the TError value from a Result.
+Allows the client to get the TError value from a Result. Throws an `ErrorValueException` if the Result is Ok. This conversion is explicit because it can fail.
 
 ```c#
-Result<int, IError> result = new CustomError("Error");
-Console.WriteLine(result);
+Result<int, string> result = "Error";
+Console.WriteLine((string)result);
 //"Error"
 ```
+
+> **Info:** C# doesn’t allow conversions to interface types, so when `TError` is an interface (e.g. `IError`) use the `ErrorValue` property instead.
 
 ##### Implicit bool
 
@@ -745,6 +1206,17 @@ if(result)
 else
     Console.WriteLine("Error");
 //"Error"
+```
+
+##### == and !=
+
+Two results are equal when both are Ok with equal values, or both are Error with equal errors.
+
+```c#
+Result<int, IError> left = 1;
+Result<int, IError> right = 1;
+Console.WriteLine(left == right);
+//True
 ```
 
 #### Properties
@@ -781,7 +1253,9 @@ Console.WriteLine(result.ResultValue);
 
 ##### ErrorValue
 
-Returns `TError` if Error or throws a `ErrorValueException` if OK.
+Returns `TError` if Error or throws an `ErrorValueException` if OK.
+
+> **Info:** `ResultValueException` and `ErrorValueException` derive from `InvalidOperationException`.
 
 ```c#
 Result<int, IError> result = obj.Method(); //returns new CustomError("Error")
@@ -796,21 +1270,22 @@ Console.WriteLine(result.ErrorValue);
 Executes a given function over a Result, taking its `TResult`, to return a `Result<U, TError>`.
 
 ```c#
+Result<string, IError> Describe(int r) => r > 0 ? "Higher" : "Equal or Lower";
+
 Result<int, IError> result = 1;
-Result<string, IError> bound = result.Bind((r) => r > 0 ? "Higher" : "Equal or Lower");
-Console.Write(bound);
+Result<string, IError> bound = result.Bind(Describe);
+Console.Write(bound.ResultValue);
 //"Higher"
 ```
 
 ##### Contains (TResult)
 
-Verify if another Result is Ok and equals a given Result. If so returns `true` otherwise returns `false`.
+Verify if the Result is Ok and its `TResult` equals the given value. If so returns `true` otherwise returns `false`.
 
 ```c#
-Result<int, IError> result1 = 1;
-Result<int, IError> result2 = 1;
-Console.Write(result1.Contains(result2));
-//"true"
+Result<int, IError> result = 1;
+Console.Write(result.Contains(1));
+//True
 ```
 
 ##### Count
@@ -819,7 +1294,7 @@ Verify if a Result is Ok. If so returns `1` otherwise returns `0`.
 
 ```c#
 Result<bool, IError> result = true;
-Console.Write(result.Count(result));
+Console.Write(result.Count());
 //1
 ```
 
@@ -838,7 +1313,7 @@ Console.Write(result.DefaultValue(25));
 Returns `TResult` from a Result if it is Ok, otherwise returns the result of the given function that takes `TError`.
 
 ```c#
-Result<int, IError> result = new CustomError("Error");
+Result<string, IError> result = new CustomError("Error");
 Console.Write(result.DefaultWith((e) => $"Result: {e}"));
 //Result: Error
 ```
@@ -889,33 +1364,33 @@ Executes the given action if Result is Ok.
 
 ```c#
 Result<int, IError> result = 1;
-result.Iter(() => Console.Write("It's ok!"));
-//It's ok!
+result.Iter((r) => Console.Write($"It's ok: {r}!"));
+//It's ok: 1!
 ```
 
-##### Map<U> (Func<TResult, Result<U, TError>>)
+##### Map<U> (Func<TResult, U>)
 
-Produces a `Result<U, TError>`. If Result is OK returns the result of the given function, otherwise an instance of `Result<U, TError>` holding the original `TError`.
+Produces a `Result<U, TError>`. If Result is Ok applies the given function to `TResult` and returns its value as Ok, otherwise returns an Error holding the original `TError`. To chain a function that returns a Result, use `Bind`.
 
 ```c#
 Result<int, IError> result = 1;
-Console.Write(result.Map((r) => r > 0 ? true : false));
-//true
+Console.Write(result.Map((r) => r > 0).ResultValue);
+//True
 ```
 
-##### MapError<U> (Func<TError, Result<TResult, U>>)
+##### MapError<U> (Func<TError, U>)
 
-Produces a `Result<TResult, U>`. If Result is OK returns an instance of `Result<TResult, U>` holding the original `TResult`, otherwise the result of the given function.
+Produces a `Result<TResult, U>`. If Result is Ok returns an Ok holding the original `TResult`, otherwise applies the given function to `TError` and returns its value as Error.
 
 ```c#
 Result<int, IError> result = new CustomError("Error");
-Console.Write(result.MapError((e) => e == "Error" ? "Not good!" : "It's ok!"));
-//"Not good!"
+Console.Write(result.MapError((e) => $"Not good: {e}").ErrorValue);
+//"Not good: Error"
 ```
 
 ##### ToArray
 
-Returns an array with `TResult` if Result is Ok, otherwise returns an empty one.
+Returns a `TResult[]` with `TResult` if Result is Ok, otherwise returns an empty one.
 
 ```c#
 Result<int, IError> result = 1;
@@ -952,6 +1427,38 @@ Result<int, IError> result = new CustomError("Error");
 Console.Write(result.ToValueOption());
 //ValueOption<TResult>.None
 ```
+
+#### Union types as errors
+
+Since C# 15 (.NET 11) you can declare a union type and use it as `TError`. The signature then lists every error the method can return, and a `switch` over `ErrorValue` is checked by the compiler: if a case is missing you get a warning, with no need for a marker interface or a discard arm.
+
+```c#
+public record EmailInUse(string Email);
+public record IdentifierInUse(string Identifier);
+public union CreateUserError(EmailInUse, IdentifierInUse);
+
+public Result<User, CreateUserError> Create(string email, string identifier)
+{
+    if (users.ExistsByEmail(email))
+        return new CreateUserError(new EmailInUse(email));
+
+    if (users.ExistsByIdentifier(identifier))
+        return (CreateUserError)new IdentifierInUse(identifier);
+
+    return new User(email, identifier);
+}
+...
+var result = Create(email, identifier);
+var message = result.IsOk
+    ? "User created."
+    : result.ErrorValue switch
+    {
+        EmailInUse e => $"E-mail {e.Email} already in use.",
+        IdentifierInUse i => $"Identifier {i.Identifier} already in use."
+    };
+```
+
+> **Info:** C# applies only one user-defined conversion at a time, so a case such as `new EmailInUse(email)` can’t become a `Result` directly. Wrap it in the union first, with `new CreateUserError(...)` or a cast to `CreateUserError`.
 </script>
 <script type="text/plain" id="d:result/resulte">
 # Result<TError>
@@ -966,19 +1473,23 @@ Allows the client to set the TError value to a Result.
 
 ```c#
 Result<IError> result = new CustomError("Error");
-Console.WriteLine(result);
+Console.WriteLine(result.ErrorValue);
 //"Error"
 ```
 
-##### Implicit TError
+##### Explicit TError
 
-Allows the client to get the TError value from a Result.
+Allows the client to get the TError value from a Result. Throws an `ErrorValueException` if the Result is Ok. This conversion is explicit because it can fail.
 
 ```c#
-Result<IError> result = new CustomError("Error");
-Console.WriteLine(result);
+Result<string> result = "Error";
+Console.WriteLine((string)result);
 //"Error"
 ```
+
+> **Info:** C# doesn’t allow conversions to interface types, so when `TError` is an interface (e.g. `IError`) use the `ErrorValue` property instead.
+
+> **Info:** since version 6.0 there is no implicit conversion from `bool`. It used to throw for `false`, so use `Result<TError>.Ok()` to create a successful Result.
 
 ##### Implicit bool
 
@@ -1017,10 +1528,32 @@ Console.WriteLine(result.IsError);
 
 ##### ErrorValue
 
-Returns `TError` if Error or throws a `ErrorValueException` if OK.
+Returns `TError` if Error or throws an `ErrorValueException` if OK.
 
 ```c#
 Result<IError> result = obj.Method(); //returns new CustomError("Error")
+Console.WriteLine(result.ErrorValue);
+//"Error"
+```
+
+#### Methods
+
+##### Ok
+
+Creates a Result instance representing a success.
+
+```c#
+var result = Result<IError>.Ok();
+Console.WriteLine(result.IsOk);
+//True
+```
+
+##### Error (TError)
+
+Creates a Result instance representing an error.
+
+```c#
+var result = Result<IError>.Error(new CustomError("Error"));
 Console.WriteLine(result.ErrorValue);
 //"Error"
 ```
@@ -1052,6 +1585,8 @@ public Option<int> MyMethod(Whatever obj)
 
 - [Option<T>](#/docs/option/option)
 
+> **Info:** `None` instances are cached, so creating a `None` doesn’t allocate memory.
+
 > **Info:** there is a value type version of `Option<T>` called [ValueOption<T>](#/docs/value-option). It’s especially useful when dealing with high-performance scenarios.
 </script>
 <script type="text/plain" id="d:option/option">
@@ -1073,13 +1608,13 @@ Option<int> option = null;
 //None
 ```
 
-##### Implicit T
+##### Explicit T
 
-Allows the client to get the T value from an Option.
+Allows the client to get the T value from an Option. Throws an `OptionException` if the Option is `None`. This conversion is explicit because it can fail.
 
 ```c#
 Option<int> option = 1;
-Console.Write(option);
+Console.Write((int)option);
 //1
 ```
 
@@ -1094,6 +1629,19 @@ if(option)
 else
     Console.WriteLine("None");
 //"Some"
+```
+
+It also works with `Option<bool>`, where `if(option)` checks whether the Option is `Some`. Use `Get()` to read the boolean value.
+
+##### == and !=
+
+Two Options are equal when both are `None`, or both are `Some` with equal values. `Option<T>` implements `IEquatable<Option<T>>` and the operators accept `null`.
+
+```c#
+Option<int> left = 1;
+Option<int> right = 1;
+Console.Write(left == right);
+//True
 ```
 
 #### Properties
@@ -1135,10 +1683,9 @@ Option<string> bound = option.Bind((r) => r > 0 ? "Higher" : "Equal or Lower");
 Verify if an Option is `Some` and it’s `T` is equal to a given `T`. If so returns `true` otherwise returns `false`.
 
 ```c#
-Option<int> option1 = 1;
-Option<int> option2 = Option.None<int>();
-Console.Write(option1.Contains(option2));
-//false
+Option<int> option = 1;
+Console.Write(option.Contains(2));
+//False
 ```
 
 ##### Count
@@ -1181,24 +1728,24 @@ Console.Write(option.Exists((s) => s > 0));
 //true
 ```
 
-##### Filter (Func<Option<T>, bool>)
+##### Filter (Func<T, bool>)
 
-Return the Option itself if its `None` or the predicate is `true`, otherwise returns `None`.
+Returns the Option itself if it is `Some` and the predicate applied to `T` is `true`, otherwise returns `None`.
 
 ```c#
 Option<int> option = 1;
-var result = option.Filter((o) => o > 0);
-//Some (1)
+var result = option.Filter((v) => v > 0);
+//Some 1
 ```
 
-##### Flaten (Option<Option<T>>)
+##### Flatten (Option<Option<T>>)
 
-Returns `T` of the inner Option instance if it is `Some`, otherwise `None`.
+Returns the inner Option if the outer one is `Some`, otherwise `None`.
 
 ```c#
 Option<Option<string>> option = Option.Some<Option<string>>("Option!");
-Console.Write(option.Flaten());
-//"Option!"
+Console.Write(option.Flatten());
+//Some Option!
 ```
 
 ##### Fold (Func<TState, T, TState>, TState)
@@ -1241,46 +1788,49 @@ Console.Write(option.Get());
 //throws OptionException;
 ```
 
+> **Info:** `OptionException` derives from `InvalidOperationException`.
+
 ##### Iter (Action<T>)
 
 Executes the given action if Option is `Some`.
 
 ```c#
 Option<int> option = 1;
-option.Iter(() => Console.Write("It's ok!"));
+option.Iter((v) => Console.Write("It's ok!"));
 //"It's ok!"
 ```
 
-##### Map (Func<T, Option<TResult>>)
+##### Map<TResult> (Func<T, TResult>)
 
-Returns the Option itself if `None` or the result of the given function applied to `T` as an `Option<TResult>`.
+Returns `None` if the Option is `None`, otherwise applies the given function to `T` and returns its value as an `Option<TResult>`. A `null` returned by the function results in `None`. To chain a function that returns an Option, use `Bind`.
 
 ```c#
 Option<int> option = 1;
-Console.Write(option.Map((r) => r > 0 ? true : false));
-//true
+Console.Write(option.Map((v) => v > 0));
+//Some True
 ```
 
-##### Map2 (Func<Option<T>>, Func<T, T, Option<T>>)
+##### Map2<T2, TResult> (Option<T2>, Func<T, T2, TResult>)
 
-Returns `None` if the Option itself and the first parameter are `None`, otherwise returns the result of the given function with the Option itself and the first parameter as an `Option<TResult>`.
+Returns `None` if the Option itself or the first parameter is `None`, otherwise applies the given function to both values and returns its value as an `Option<TResult>`. The two Options can hold different types.
 
 ```c#
-Option<int> option1 = 1;
-Option<int> option2 = 2;
-Console.Write(option1.Map2((o1, o2) => o1 == o2 ? o1 : 0));
-//0
+Option<int> quantity = 2;
+Option<string> product = "apples";
+Console.Write(quantity.Map2(product, (q, p) => $"{q} {p}"));
+//Some 2 apples
 ```
 
-##### Map3 (Func<Option<T>>, Func<Option<T>>, Func<T, T, T, Option<TResult>>)
+##### Map3<T2, T3, TResult> (Option<T2>, Option<T3>, Func<T, T2, T3, TResult>)
 
-Returns `None` if the Option itself and the first and second parameters are `None`, otherwise returns the result of the given function with the Option itself and the first and second parameters as an `Option<TResult>`.
+Returns `None` if the Option itself or any of the parameters is `None`, otherwise applies the given function to the three values and returns its value as an `Option<TResult>`.
 
 ```c#
-Option<int> option1 = 1;
-Option<int> option2 = 2;
-Console.Write(option1.Map2((o1, o2) => o1 == o2 ? o1 : 0));
-//0
+Option<int> quantity = 2;
+Option<string> product = "apples";
+Option<decimal> price = 1.5m;
+Console.Write(quantity.Map3(product, price, (q, p, v) => $"{q} {p} cost {q * v}"));
+//Some 2 apples cost 3.0
 ```
 
 ##### Match (Action<T>, Action)
@@ -1369,13 +1919,13 @@ ValueOption<int> option = null;
 //option.IsSome = false
 ```
 
-##### Implicit T
+##### Explicit T
 
-Allows the client to get the T value from a ValueOption.
+Allows the client to get the T value from a ValueOption. Throws a `ValueOptionException` if the ValueOption is `None`. This conversion is explicit because it can fail.
 
 ```c#
 ValueOption<int> option = 1;
-Console.Write(option);
+Console.Write((int)option);
 //1
 ```
 
@@ -1390,6 +1940,19 @@ if(option)
 else
     Console.WriteLine("None");
 //"Some"
+```
+
+It also works with `ValueOption<bool>`, where `if(option)` checks whether the ValueOption is `Some`. Use `Get()` to read the boolean value.
+
+##### == and !=
+
+Two ValueOptions are equal when both are `None`, or both are `Some` with equal values. The comparison doesn’t allocate memory.
+
+```c#
+ValueOption<int> left = 1;
+ValueOption<int> right = 1;
+Console.Write(left == right);
+//True
 ```
 
 #### Properties
@@ -1421,9 +1984,9 @@ Console.WriteLine(option.IsNone);
 Returns an instance of ValueOption with `T` value.
 
 ```c#
-var option = ValueOption.Some(10);
+var option = ValueOption<int>.Some(10);
 Console.Write(option);
-//10
+//Some 10
 ```
 
 ##### static None
@@ -1431,9 +1994,9 @@ Console.Write(option);
 Returns an instance of ValueOption with no value.
 
 ```c#
-var option = ValueOption.None();
+var option = ValueOption<int>.None();
 Console.Write(option);
-//throw a ValueOptionException
+//None
 ```
 
 ##### Bind<TResult> (Func<T, ValueOption<TResult>>)
@@ -1442,9 +2005,9 @@ Executes a given function over a ValueOption, taking its `T` value, and returnin
 
 ```c#
 ValueOption<int> option = 1;
-ValueOption<bool> bound = option.Bind((r) => r > 0 ? true : false);
+ValueOption<bool> bound = option.Bind((r) => ValueOption<bool>.Some(r > 0));
 Console.Write(bound);
-//true
+//Some True
 ```
 
 ##### Contains (T)
@@ -1452,10 +2015,9 @@ Console.Write(bound);
 Verify if a ValueOption is `Some` and it’s `T` is equal to a given `T`. If so returns `true` otherwise returns `false`.
 
 ```c#
-ValueOption<int> option1 = 1;
-ValueOption<int> option2 = ValueOption<int>.None();
-Console.Write(option1.Contains(option2));
-//false
+ValueOption<int> option = 1;
+Console.Write(option.Contains(2));
+//False
 ```
 
 ##### Count
@@ -1498,24 +2060,24 @@ Console.Write(option.Exists((v) => v > 0));
 //true
 ```
 
-##### Filter (Func<ValueOption<T>, bool>)
+##### Filter (Func<T, bool>)
 
-Return the ValueOption itself if its `None` or the predicate is `true`, otherwise returns `None`.
+Returns the ValueOption itself if it is `Some` and the predicate applied to `T` is `true`, otherwise returns `None`.
 
 ```c#
 ValueOption<int> option = 1;
-var result = option.Filter((o) => o > 0);
-//1
+var result = option.Filter((v) => v > 0);
+//Some 1
 ```
 
-##### Flaten (ValueOption<ValueOption<T>>)
+##### Flatten (ValueOption<ValueOption<T>>)
 
-Returns `T` of the inner ValueOption instance if it is `Some`, otherwise `None`.
+Returns the inner ValueOption if the outer one is `Some`, otherwise `None`. It can be called directly on method results, e.g. `GetOption().Flatten()`.
 
 ```c#
 ValueOption<ValueOption<bool>> option = ValueOption<ValueOption<bool>>.Some(true);
-Console.Write(option.Flaten());
-//true
+Console.Write(option.Flatten());
+//Some True
 ```
 
 ##### Fold (Func<TState, T, TState>, TState)
@@ -1558,35 +2120,49 @@ Console.Write(option.Get());
 //throws ValueOptionException;
 ```
 
+> **Info:** `ValueOptionException` derives from `InvalidOperationException`.
+
 ##### Iter (Action<T>)
 
 Executes the given action if ValueOption is `Some`.
 
 ```c#
 ValueOption<int> option = 1;
-option.Iter(() => Console.Write("It's ok!"));
+option.Iter((v) => Console.Write("It's ok!"));
 //"It's ok!"
 ```
 
-##### Map (Func<T, ValueOption<T>>)
+##### Map<TResult> (Func<T, TResult>)
 
-Returns the ValueOption itself if `None` or the result of the given function applied to `T`.
+Returns `None` if the ValueOption is `None`, otherwise applies the given function to `T` and returns its value as a `ValueOption<TResult>`. To chain a function that returns a ValueOption, use `Bind`.
 
 ```c#
 ValueOption<int> option = 1;
-Console.Write(option.Map((r) => r > 0 ? true : false));
-//true
+Console.Write(option.Map((v) => v > 0));
+//Some True
 ```
 
-##### Map2 (Func<ValueOption<T>>, Func<T, T, ValueOption<T>>)
+##### Map2<T2, TResult> (ValueOption<T2>, Func<T, T2, TResult>)
 
-Returns `None` if the ValueOption itself and the first parameter are `None`, otherwise returns the result of the given function with the ValueOption itself and the first parameter.
+Returns `None` if the ValueOption itself or the first parameter is `None`, otherwise applies the given function to both values. The two ValueOptions can hold different types.
 
 ```c#
-ValueOption<int> option1 = 1;
-ValueOption<int> option2 = 2;
-Console.Write(option1.Map2((o1, o2) => o1 == o2 ? o1 : 0));
-//0
+ValueOption<int> quantity = 2;
+ValueOption<decimal> price = 1.5m;
+Console.Write(quantity.Map2(price, (q, p) => q * p));
+//Some 3.0
+```
+
+##### Map3<T2, T3, TResult> (ValueOption<T2>, ValueOption<T3>, Func<T, T2, T3, TResult>)
+
+Returns `None` if the ValueOption itself or any of the parameters is `None`, otherwise applies the given function to the three values.
+
+```c#
+ValueOption<int> quantity = 2;
+ValueOption<decimal> price = 1.5m;
+ValueOption<decimal> discount = 0.5m;
+Console.Write(quantity.Map3(price, discount, (q, p, d) => q * p - d));
+//Some 2.5
 ```
 
 ##### Match (Action<T>, Action)
@@ -1599,24 +2175,24 @@ option.Match((t) => Console.Write(t), () => Console.Write("None"));
 //1
 ```
 
-##### OrElse (Option<T>)
+##### OrElse (ValueOption<T>)
 
 Returns the ValueOption itself if `Some` or the first parameter.
 
 ```c#
 var option = ValueOption<int>.None();
 Console.Write(option.OrElse(2));
-//2
+//Some 2
 ```
 
-##### OrElseWith (Func<Option<T>>)
+##### OrElseWith (Func<ValueOption<T>>)
 
 Returns the ValueOption itself if `Some` or the result of the given function.
 
 ```c#
 var option = ValueOption<int>.None();
 Console.Write(option.OrElseWith(() => 25));
-//25
+//Some 25
 ```
 
 ##### ToArray
@@ -1644,34 +2220,36 @@ Console.Write(option.ToList().Count);
 Returns `Some` if `T` is not `null`, or a `None` if so.
 
 ```c#
-var myString = "Option!";
-var option = myString.ToValueOption();
-//Some ("Option!")
+int? number = 10;
+var option = number.ToValueOption();
+//Some 10
 ```
 </script>
 <script type="text/plain" id="d:state">
 # State
 
-The `State<T, S>` is a functional abstraction that encapsulates computations that depend on and modify state. It allows you to work with state in an immutable and composable way, avoiding the explicit passing of state between functions.
+The `State<S, T>` is a functional abstraction that encapsulates computations that depend on and modify state. It allows you to work with state in an immutable and composable way, avoiding the explicit passing of state between functions.
 
 ```csharp
 var state = new State<int, int>(s => (s + 1, s + 2));
-var mapped = state.Map(x => x * 2, state);
+var mapped = state.Map(x => x * 2);
 var (value, newState) = mapped.Run(3);
 // value: 8 ((3 + 1) * 2)
 // newState: 5 (3 + 2)
 ```
 
-- [State<T, S>](#/docs/state/state)
+Since version 6.0 the methods of a `State<S, T>` instance always work on that instance, and the operations that don’t need an existing computation, such as `Get`, `Put` and `Modify`, live in the static class `State`.
+
+- [State<S, T>](#/docs/state/state)
 </script>
 <script type="text/plain" id="d:state/state">
-# State<T,S>
+# State<S, T>
 
-The `State<T, S>` monad represents a stateful computation that takes an initial state of type `S`, performs some computation, and returns a value of type `T` along with a new state of type `S`.
+The `State<S, T>` monad represents a stateful computation that takes an initial state of type `S`, performs some computation, and returns a value of type `T` along with a new state of type `S`.
 
 #### Operators
 
-##### Implicit State<T, S>(S)
+##### Implicit State<S, T> (T)
 
 Implicitly converts a value to a State that returns that value without changing the state.
 
@@ -1694,7 +2272,7 @@ var (num, strState) = numState.Run("initial");
 ##### Function
 
 ```csharp
-public Func<S, (T Value, S State)> Function { get; private set; }
+public Func<S, (T Value, S State)> Function { get; }
 ```
 
 The underlying function that performs the stateful computation. Takes an initial state and returns a tuple containing:
@@ -1780,12 +2358,33 @@ var (value, newState) = state.Run(5);
 // newState: 6 (5 + 1)
 ```
 
-#### Manipulation Methods
+#### Static Methods
+
+These methods belong to the static class `State` because they create a new computation instead of transforming an existing one.
+
+> **Info:** if your code lives in a namespace whose last segment is `State` (e.g. `MyApp.State`), that namespace hides the class. Refer to it as `Moonad.State` in that case.
+
+##### Return
+
+```csharp
+public static State<S, T> Return<S, T>(T value)
+```
+
+Returns a State that produces the given value without modifying the state. It is equivalent to the implicit conversion from `T`.
+
+**Example:**
+
+```csharp
+var state = State.Return<int, string>("hello");
+var (value, newState) = state.Run(42);
+// value: "hello"
+// newState: 42
+```
 
 ##### Get
 
 ```csharp
-public State<S, S> Get()
+public static State<S, S> Get<S>()
 ```
 
 Returns a State computation that produces the current state as its value without modifying the state.
@@ -1795,7 +2394,7 @@ Returns a State computation that produces the current state as its value without
 **Example:**
 
 ```csharp
-var getState = new State<int, int>(s => (s, s)).Get();
+var getState = State.Get<int>();
 var (value, newState) = getState.Run(10);
 // value: 10
 // newState: 10
@@ -1804,7 +2403,7 @@ var (value, newState) = getState.Run(10);
 ##### Gets
 
 ```csharp
-public State<S, T> Gets(Func<S, T> f)
+public static State<S, T> Gets<S, T>(Func<S, T> f)
 ```
 
 Returns a State that applies a function to the current state to produce a value, without modifying the state.
@@ -1818,21 +2417,20 @@ Returns a State that applies a function to the current state to produce a value,
 **Example:**
 
 ```csharp
-var state = new State<int, int>(s => (s, s)).Gets(s => s * 2);
+var state = State.Gets<int, int>(s => s * 2);
 var (value, newState) = state.Run(5);
 // value: 10 (5 * 2)
 // newState: 5 (unchanged)
 
 // Extracting a property from state
 record GameState(int Score, int Lives);
-var getScore = new State<GameState, int>(s => (0, s))
-    .Gets(s => s.Score);
+var getScore = State.Gets<GameState, int>(s => s.Score);
 ```
 
 ##### Modify
 
 ```csharp
-public State<S, Unit> Modify(Func<S, S> f)
+public static State<S, Unit> Modify<S>(Func<S, S> f)
 ```
 
 Returns a State that modifies the current state using the provided function, returning `Unit.Value`.
@@ -1846,21 +2444,20 @@ Returns a State that modifies the current state using the provided function, ret
 **Example:**
 
 ```csharp
-var modifyState = new State<int, int>(s => (s, s)).Modify(s => s + 5);
+var modifyState = State.Modify<int>(s => s + 5);
 var (value, newState) = modifyState.Run(10);
 // value: Unit.Value
 // newState: 15 (10 + 5)
 
 // Modifying complex state
 record Counter(int Count);
-var increment = new State<Counter, Unit>(s => (Unit.Value, s))
-    .Modify(c => c with { Count = c.Count + 1 });
+var increment = State.Modify<Counter>(c => c with { Count = c.Count + 1 });
 ```
 
 ##### Put
 
 ```csharp
-public State<S, Unit> Put(S newState)
+public static State<S, Unit> Put<S>(S newState)
 ```
 
 Returns a State that replaces the current state with a new state, returning `Unit.Value`.
@@ -1874,7 +2471,7 @@ Returns a State that replaces the current state with a new state, returning `Uni
 **Example:**
 
 ```csharp
-var setState = new State<int, int>(s => (s, s)).Put(99);
+var setState = State.Put(99);
 var (value, newState) = setState.Run(10);
 // value: Unit.Value
 // newState: 99 (replaced from 10)
@@ -1888,7 +2485,7 @@ var (value, newState) = setState.Run(10);
 public State<S, U> Lift<U>(Func<T, U> f)
 ```
 
-Lifts a pure function into the State context. Equivalent to `Map(f, this)`.
+Lifts a pure function into the State context. Equivalent to `Map(f)`.
 
 **Parameters:**
 
@@ -1915,16 +2512,15 @@ var (result, _) = upper.Run(5);
 ##### Lift2
 
 ```csharp
-public State<S, V> Lift2<U, V>(Func<T, U, V> f, State<S, T> x, State<S, U> y)
+public State<S, V> Lift2<U, V>(State<S, U> other, Func<T, U, V> f)
 ```
 
-Lifts a binary function into the State context. Equivalent to `Map2(f, x, y)`.
+Lifts a binary function into the State context. Equivalent to `Map2(other, f)`.
 
 **Parameters:**
 
+- `other` - The State computation that runs after this one
 - `f` - A binary function to lift
-- `x` - The first State computation
-- `y` - The second State computation
 
 **Returns:** A State with the lifted function applied to both values
 
@@ -1933,7 +2529,7 @@ Lifts a binary function into the State context. Equivalent to `Map2(f, x, y)`.
 ```csharp
 var x = new State<int, int>(s => (s + 1, s + 2));
 var y = new State<int, int>(s => (s * 2, s + 3));
-var result = x.Lift2((a, b) => a * b, x, y);
+var result = x.Lift2(y, (a, b) => a * b);
 var (value, newState) = result.Run(3);
 // x: value=4, state=5
 // y: value=10 (5*2), state=8 (5+3)
@@ -1943,15 +2539,14 @@ var (value, newState) = result.Run(3);
 ##### Map
 
 ```csharp
-public State<S, U> Map<U>(Func<T, U> f, State<S, T> state)
+public State<S, U> Map<U>(Func<T, U> f)
 ```
 
-Transforms the value produced by a State computation while preserving the state threading.
+Transforms the value produced by this State computation while preserving the state threading.
 
 **Parameters:**
 
 - `f` - A function to transform the value
-- `state` - The State computation to transform
 
 **Returns:** A new State with the transformed value
 
@@ -1959,7 +2554,7 @@ Transforms the value produced by a State computation while preserving the state 
 
 ```csharp
 var state = new State<int, int>(s => (s + 1, s + 2));
-var mapped = state.Map(x => x * 2, state);
+var mapped = state.Map(x => x * 2);
 var (value, newState) = mapped.Run(3);
 // value: 8 ((3 + 1) * 2)
 // newState: 5 (3 + 2)
@@ -1968,16 +2563,15 @@ var (value, newState) = mapped.Run(3);
 ##### Map2
 
 ```csharp
-public State<S, V> Map2<U, V>(Func<T, U, V> f, State<S, T> x, State<S, U> y)
+public State<S, V> Map2<U, V>(State<S, U> other, Func<T, U, V> f)
 ```
 
-Combines two State computations using a binary function.
+Runs this State computation and then `other`, combining both values with a binary function.
 
 **Parameters:**
 
+- `other` - The State computation that runs after this one
 - `f` - A function that combines two values
-- `x` - The first State computation
-- `y` - The second State computation
 
 **Returns:** A State that produces the combined value
 
@@ -1986,7 +2580,7 @@ Combines two State computations using a binary function.
 ```csharp
 var x = new State<int, int>(s => (s + 1, s + 2));
 var y = new State<int, int>(s => (s * 2, s + 3));
-var result = x.Map2((a, b) => a + b, x, y);
+var result = x.Map2(y, (a, b) => a + b);
 var (value, newState) = result.Run(2);
 // x: value=3, state=4
 // y: value=8 (4*2), state=7 (4+3)
@@ -1996,17 +2590,16 @@ var (value, newState) = result.Run(2);
 ##### Map3
 
 ```csharp
-public State<S, W> Map3<U, V, W>(Func<T, U, V, W> f, State<S, T> x, State<S, U> y, State<S, V> z)
+public State<S, W> Map3<U, V, W>(State<S, U> second, State<S, V> third, Func<T, U, V, W> f)
 ```
 
-Combines three State computations using a ternary function.
+Runs this State computation, then `second` and then `third`, combining the three values with a ternary function.
 
 **Parameters:**
 
+- `second` - The State computation that runs after this one
+- `third` - The State computation that runs last
 - `f` - A function that combines three values
-- `x` - The first State computation
-- `y` - The second State computation
-- `z` - The third State computation
 
 **Returns:** A State that produces the combined value
 
@@ -2016,7 +2609,7 @@ Combines three State computations using a ternary function.
 var x = new State<int, int>(s => (s + 1, s + 2));
 var y = new State<int, int>(s => (s * 2, s + 3));
 var z = new State<int, int>(s => (s - 1, s + 4));
-var result = x.Map3((a, b, c) => a + b + c, x, y, z);
+var result = x.Map3(y, z, (a, b, c) => a + b + c);
 var (value, newState) = result.Run(2);
 // x: value=3, state=4
 // y: value=8, state=7
@@ -2055,15 +2648,14 @@ var (value, newState) = result.Run(3);
 ##### Bind
 
 ```csharp
-public State<S, U> Bind<U>(Func<T, State<S, U>> f, State<S, T> state)
+public State<S, U> Bind<U>(Func<T, State<S, U>> binder)
 ```
 
 Chains stateful computations, threading the state through each computation. This is the fundamental monadic operation for State.
 
 **Parameters:**
 
-- `f` - A function that takes a value and returns a new State computation
-- `state` - The initial State computation
+- `binder` - A function that takes the value of this computation and returns the next State computation
 
 **Returns:** A State that sequences both computations
 
@@ -2072,7 +2664,7 @@ Chains stateful computations, threading the state through each computation. This
 ```csharp
 var state = new State<int, int>(s => (s + 1, s + 2));
 State<int, int> next(int v) => new State<int, int>(s => (v * 3, s + v));
-var bound = state.Bind(next, state);
+var bound = state.Bind(next);
 var (value, newState) = bound.Run(1);
 // state: value=2, state=3
 // next: value=6 (2*3), state=5 (3+2)
@@ -2081,10 +2673,12 @@ var (value, newState) = bound.Run(1);
 ##### Kleisli
 
 ```csharp
-public Func<T, State<S, V>> Kleisli<U, V>(
+public static Func<T, State<S, V>> Kleisli<S, T, U, V>(
     Func<T, State<S, U>> f,
     Func<U, State<S, V>> g)
 ```
+
+This method belongs to the static class `State`.
 
 Composes two State-producing functions using Kleisli composition. This creates a pipeline of stateful computations.
 
@@ -2100,7 +2694,7 @@ Composes two State-producing functions using Kleisli composition. This creates a
 ```csharp
 State<int, int> f(int t) => new State<int, int>(s => (t + s, s + 1));
 State<int, string> g(int u) => new State<int, string>(s => ($"{u}-{s}", s + u));
-var k = new State<int, int>(s => (s, s)).Kleisli(f, g);
+var k = State.Kleisli<int, int, int, string>(f, g);
 var result = k(5);
 var (value, newState) = result.Run(3);
 // f(5): value=8 (5+3), state=4 (3+1)
@@ -2112,15 +2706,14 @@ var (value, newState) = result.Run(3);
 ##### SequenceLeft
 
 ```csharp
-public State<S, T> SequenceLeft<U>(State<S, T> x, State<S, U> y)
+public State<S, T> SequenceLeft<U>(State<S, U> next)
 ```
 
-Executes two State computations in sequence, returning the result of the first computation with the final state from the second. Often represented as `<*` in functional languages.
+Runs this State computation and then `next`, returning the value of this computation with the final state from `next`. Often represented as `<*` in functional languages.
 
 **Parameters:**
 
-- `x` - The first State computation (result returned)
-- `y` - The second State computation (result discarded)
+- `next` - The State computation that runs after this one (value discarded)
 
 **Returns:** A State that produces the first computation’s value with the second’s state
 
@@ -2129,7 +2722,7 @@ Executes two State computations in sequence, returning the result of the first c
 ```csharp
 var x = new State<int, string>(s => ($"x{s}", s + 1));
 var y = new State<int, int>(s => (s * 3, s + 2));
-var result = x.SequenceLeft(x, y);
+var result = x.SequenceLeft(y);
 var (value, newState) = result.Run(2);
 // x: value="x2", state=3
 // y: value=9 (discarded), state=5 (3+2)
@@ -2139,15 +2732,14 @@ var (value, newState) = result.Run(2);
 ##### SequenceRight
 
 ```csharp
-public State<S, U> SequenceRight<U>(State<S, T> x, State<S, U> y)
+public State<S, U> SequenceRight<U>(State<S, U> next)
 ```
 
-Executes two State computations in sequence, returning the result of the second computation. Often represented as `*>` in functional languages.
+Runs this State computation and then `next`, returning the value of `next`. Often represented as `*>` in functional languages.
 
 **Parameters:**
 
-- `x` - The first State computation (result discarded)
-- `y` - The second State computation (result returned)
+- `next` - The State computation that runs after this one (value returned)
 
 **Returns:** A State that produces the second computation’s value
 
@@ -2156,7 +2748,7 @@ Executes two State computations in sequence, returning the result of the second 
 ```csharp
 var x = new State<int, int>(s => (s, s + 1));
 var y = new State<int, int>(s => (s * 3, s + 2));
-var result = y.SequenceRight(x, y);
+var result = x.SequenceRight(y);
 var (value, newState) = result.Run(2);
 // x: value=2 (discarded), state=3
 // y: value=9 (3*3), state=5 (3+2)
@@ -2165,15 +2757,14 @@ var (value, newState) = result.Run(2);
 ##### Zip
 
 ```csharp
-public State<S, (T, U)> Zip<U>(State<S, T> x, State<S, U> y)
+public State<S, (T, U)> Zip<U>(State<S, U> other)
 ```
 
-Runs two State computations in sequence and returns their results as a tuple.
+Runs this State computation and then `other`, returning both values as a tuple.
 
 **Parameters:**
 
-- `x` - The first State computation
-- `y` - The second State computation
+- `other` - The State computation that runs after this one
 
 **Returns:** A State that produces a tuple of both values
 
@@ -2182,7 +2773,7 @@ Runs two State computations in sequence and returns their results as a tuple.
 ```csharp
 var x = new State<int, string>(s => ($"x{s}", s + 1));
 var y = new State<int, int>(s => (s * 2, s + 3));
-var result = x.Zip(x, y);
+var result = x.Zip(y);
 var ((a, b), newState) = result.Run(2);
 // x: a="x2", state=3
 // y: b=6 (3*2), state=6 (3+3)
@@ -2194,8 +2785,10 @@ var ((a, b), newState) = result.Run(2);
 ##### Delay
 
 ```csharp
-public State<S, T> Delay(Func<State<S, T>> body)
+public static State<S, T> Delay<S, T>(Func<State<S, T>> body)
 ```
+
+This method belongs to the static class `State`.
 
 Defers the execution of a State computation until it is run. Useful for lazy evaluation or recursive computations.
 
@@ -2213,7 +2806,7 @@ State<int, int> body() => new State<int, int>(s => {
     executed = true;
     return (s + 10, s + 1);
 });
-var delayed = new State<int, int>(s => (s, s)).Delay(body);
+var delayed = State.Delay(body);
 // executed is still false here
 var (value, newState) = delayed.Run(0);
 // now executed is true
@@ -2223,8 +2816,10 @@ var (value, newState) = delayed.Run(0);
 ##### Throw
 
 ```csharp
-public State<S, T> Throw(Exception ex)
+public static State<S, T> Throw<S, T>(Exception ex)
 ```
+
+This method belongs to the static class `State`.
 
 Returns a State that throws the specified exception when executed.
 
@@ -2238,7 +2833,7 @@ Returns a State that throws the specified exception when executed.
 
 ```csharp
 var ex = new InvalidOperationException("Something went wrong");
-var state = new State<int, int>(s => (s, s)).Throw(ex);
+var state = State.Throw<int, int>(ex);
 // Throws InvalidOperationException when Run is called
 try {
     state.Run(0);
@@ -2250,14 +2845,13 @@ try {
 ##### TryFinally
 
 ```csharp
-public State<S, T> TryFinally(State<S, T> body, Action compensation)
+public State<S, T> TryFinally(Action compensation)
 ```
 
-Executes a State computation and ensures the compensation action runs afterward, similar to a `finally` block.
+Runs this State computation and ensures the compensation action runs afterward, similar to a `finally` block.
 
 **Parameters:**
 
-- `body` - The State computation to execute
 - `compensation` - An action to run after the computation (success or failure)
 
 **Returns:** A State that ensures cleanup
@@ -2267,7 +2861,7 @@ Executes a State computation and ensures the compensation action runs afterward,
 ```csharp
 var called = false;
 var body = new State<int, int>(s => (s + 1, s + 2));
-var wrapped = body.TryFinally(body, () => called = true);
+var wrapped = body.TryFinally(() => called = true);
 var (value, newState) = wrapped.Run(1);
 // value: 2, newState: 3
 // called is now true
@@ -2276,14 +2870,13 @@ var (value, newState) = wrapped.Run(1);
 ##### TryWith
 
 ```csharp
-public State<S, T> TryWith(State<S, T> body, Func<Exception, State<S, T>> handler)
+public State<S, T> TryWith(Func<Exception, State<S, T>> handler)
 ```
 
-Executes a State computation and handles any exceptions with the provided handler function.
+Runs this State computation and handles any exception with the provided handler function. The recovery State runs from the original input state.
 
 **Parameters:**
 
-- `body` - The State computation to execute
 - `handler` - A function that handles exceptions and returns a recovery State
 
 **Returns:** A State that handles exceptions
@@ -2293,7 +2886,6 @@ Executes a State computation and handles any exceptions with the provided handle
 ```csharp
 var exBody = new State<int, int>(_ => throw new InvalidOperationException("Error"));
 var handled = exBody.TryWith(
-    exBody,
     ex => new State<int, int>(s => (999, s + 1))
 );
 var (value, newState) = handled.Run(0);
@@ -2304,16 +2896,20 @@ var (value, newState) = handled.Run(0);
 ##### Using
 
 ```csharp
-public State<S, T> Using<R>(R resource, Func<R, State<S, T>> body)
+public static State<S, T> Using<S, T, R>(R resource, Func<R, State<S, T>> body)
+    where R : IDisposable
+
+public static State<S, T> Using<S, T, R>(Func<R> resourceFactory, Func<R, State<S, T>> body)
     where R : IDisposable
 ```
 
-Executes a State computation with a disposable resource and ensures the resource is disposed afterward.
+Runs a State computation with a disposable resource and ensures the resource is disposed at the end of the run, even when the computation throws. Both overloads belong to the static class `State`.
 
 **Parameters:**
 
-- `resource` - The disposable resource to use
-- `body` - A function that uses the resource to produce a State
+- `resource` - The disposable resource to use. Since the same instance is disposed after the first run, the resulting State can only be run once.
+- `resourceFactory` - A function that creates a new resource on every run. Use this overload for a State that runs many times.
+- `body` - A function that uses the resource to produce a State. It is called only when the State runs.
 
 **Returns:** A State that ensures resource disposal
 
@@ -2327,10 +2923,16 @@ class FileResource : IDisposable {
 
 var resource = new FileResource();
 var state = new State<int, int>(s => (s + 1, s + 2));
-var wrapped = state.Using(resource, _ => state);
+var wrapped = State.Using(resource, _ => state);
 var (value, newState) = wrapped.Run(3);
 // value: 4, newState: 5
 // resource.Disposed is now true
+
+// A new resource on every run
+var reusable = State.Using(() => new FileResource(), _ => state);
+reusable.Run(3);
+reusable.Run(3);
+// each run creates and disposes its own FileResource
 ```
 
 #### LINQ Support
@@ -2837,11 +3439,9 @@ Use `TryWith` for error handling in stateful computations:
 
 ```csharp
 State<Account, decimal> SafeWithdraw(decimal amount) =>
-    new State<Account, Unit>(account => /* may throw */)
-        .TryWith(
-            Withdraw(amount),
-            ex => new State<Account, decimal>(s => (s.Balance, s))
-        );
+    Withdraw(amount)
+        .SequenceRight(GetBalance())
+        .TryWith(ex => State.Gets<Account, decimal>(s => s.Balance));
 ```
 
 ##### 5. Minimize State Size
@@ -2869,7 +3469,7 @@ Use `Gets` when you only need to read from state without modification:
 ```csharp
 // Read state property
 State<GameState, int> GetScore() =>
-    new State<GameState, int>(s => (0, s)).Gets(s => s.Score);
+    State.Gets<GameState, int>(s => s.Score);
 
 // Better than
 State<GameState, int> GetScoreBad() =>
@@ -2889,7 +3489,20 @@ record GameState(PlayerId CurrentPlayer);
 record GameState(int CurrentPlayer);
 ```
 
-##### 8. Document State Transitions
+##### 8. Avoid Very Long Chains Built in Loops
+
+Each combinator wraps the previous computation, so running a chain of N combinators uses N stack frames. Chains with tens of thousands of steps built in a loop may overflow the stack. Prefer a single step that loops internally:
+
+```csharp
+// Avoid: 100,000 nested Bind calls
+var slow = Enumerable.Range(0, 100_000)
+    .Aggregate(State.Return<int, Unit>(Unit.Value), (acc, _) => acc.Bind(_ => Increment()));
+
+// Good: one step that loops
+var fast = State.Modify<int>(count => count + 100_000);
+```
+
+##### 9. Document State Transitions
 
 Make state transitions explicit and well-documented:
 
@@ -2933,15 +3546,16 @@ State<GameState, Unit> CheckGameOver() =>
     }
     return {title:title,html:out,toc:toc};
   }
-  var NAV=[['monads','What are Monads?',0],['install','Installing Moonad',0],
+  var NAV=[['monads','What are Monads?',0],['install','Installing Moonad',0],['migration','Migrating to 6.0',0],
     ['choice','Choice',0],['choice/choicet2','Choice<T1, T2>',1],['choice/choicet3','Choice<T1, T2, T3>',1],['choice/choicet4','Choice<T1, T2, T3, T4>',1],['choice/choicet5','Choice<T1, T2, T3, T4, T5>',1],
     ['result','Result',0],['result/result','Result',1],['result/resultte','Result<TResult, TError>',1],['result/resulte','Result<TError>',1],
     ['option','Option',0],['option/option','Option<T>',1],
     ['value-option','ValueOption',0],['value-option/value-option','ValueOption<T>',1],
-    ['state','State',0],['state/state','State<T,S>',1]];
+    ['state','State',0],['state/state','State<S, T>',1]];
   var DESC={
     'monads':'A monad wraps a generic type T, lets you manipulate it, and always returns a new wrapper.',
     'install':'Add the NuGet package with the .NET CLI or the Package Manager Console.',
+    'migration':'What changed in version 6.0 and how to update your code.',
     'choice':'One of two or more inner types, known as Either in other languages.',
     'result':'The outcome of an operation: success or error, with an optional value or error.',
     'option':'The presence or absence of a value, so null never reaches your code.',
@@ -2952,7 +3566,7 @@ State<GameState, Unit> CheckGameOver() =>
     ['value-option','ValueOption<T>','Option for value types','The same idea, tuned for performance-critical code.'],
     ['result','Result<TResult, TError>','Success or a typed error','Failures become explicit values instead of surprise exceptions.'],
     ['choice','Choice<T1, T2, …>','One of up to five types','A union for answers that can take different shapes.'],
-    ['state','State<T, S>','Computation with state','Carries state through a sequence of steps without loose variables.']
+    ['state','State<S, T>','Computation with state','Carries state through a sequence of steps without loose variables.']
   ];
   var MARK='<svg class="mark" viewBox="0 0 4167 2401" role="img" aria-label="Moonad monogram: a yellow crescent beside a gray infinity loop"><use href="#moonad-mark"/></svg>';
   function home(){
