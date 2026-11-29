@@ -1077,6 +1077,38 @@ public Result<ITransferError> Transfer(Money amount, Account source, Account tar
 }
 ```
 
+#### Union types as errors
+
+Since C# 15 (.NET 11) you can declare a union type and use it as the `TError` of a [Result<TResult, TError>](#/docs/result/resultte). The signature then lists every error the method can return, and a `switch` over `ErrorValue` is checked by the compiler: if a case is missing you get a warning, with no need for a marker interface or a discard arm.
+
+```c#
+public record EmailInUse(string Email);
+public record IdentifierInUse(string Identifier);
+public union CreateUserError(EmailInUse, IdentifierInUse);
+
+public Result<User, CreateUserError> Create(string email, string identifier)
+{
+    if (users.ExistsByEmail(email))
+        return new CreateUserError(new EmailInUse(email));
+
+    if (users.ExistsByIdentifier(identifier))
+        return (CreateUserError)new IdentifierInUse(identifier);
+
+    return new User(email, identifier);
+}
+...
+var result = Create(email, identifier);
+var message = result.IsOk
+    ? "User created."
+    : result.ErrorValue switch
+    {
+        EmailInUse e => $"E-mail {e.Email} already in use.",
+        IdentifierInUse i => $"Identifier {i.Identifier} already in use."
+    };
+```
+
+> **Info:** C# applies only one user-defined conversion at a time, so a case such as `new EmailInUse(email)` can’t become a `Result` directly. Wrap it in the union first, with `new CreateUserError(...)` or a cast to `CreateUserError`.
+
 You can see the details of the `Result` types’ capabilities below:
 
 - [Result](#/docs/result/result)
@@ -1427,38 +1459,6 @@ Result<int, IError> result = new CustomError("Error");
 Console.Write(result.ToValueOption());
 //ValueOption<TResult>.None
 ```
-
-#### Union types as errors
-
-Since C# 15 (.NET 11) you can declare a union type and use it as `TError`. The signature then lists every error the method can return, and a `switch` over `ErrorValue` is checked by the compiler: if a case is missing you get a warning, with no need for a marker interface or a discard arm.
-
-```c#
-public record EmailInUse(string Email);
-public record IdentifierInUse(string Identifier);
-public union CreateUserError(EmailInUse, IdentifierInUse);
-
-public Result<User, CreateUserError> Create(string email, string identifier)
-{
-    if (users.ExistsByEmail(email))
-        return new CreateUserError(new EmailInUse(email));
-
-    if (users.ExistsByIdentifier(identifier))
-        return (CreateUserError)new IdentifierInUse(identifier);
-
-    return new User(email, identifier);
-}
-...
-var result = Create(email, identifier);
-var message = result.IsOk
-    ? "User created."
-    : result.ErrorValue switch
-    {
-        EmailInUse e => $"E-mail {e.Email} already in use.",
-        IdentifierInUse i => $"Identifier {i.Identifier} already in use."
-    };
-```
-
-> **Info:** C# applies only one user-defined conversion at a time, so a case such as `new EmailInUse(email)` can’t become a `Result` directly. Wrap it in the union first, with `new CreateUserError(...)` or a cast to `CreateUserError`.
 </script>
 <script type="text/plain" id="d:result/resulte">
 # Result<TError>
