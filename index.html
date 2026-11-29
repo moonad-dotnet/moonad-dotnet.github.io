@@ -481,7 +481,7 @@ choice.Match(
 
 - `Result<T, T>` and `Choice<T, T>` can’t use the implicit conversions, which are ambiguous. Use `Ok` and `Error` for results.
 - `(bool)option` is ambiguous for `Option<bool>`; use `Get()`.
-- C# doesn’t allow conversions to interface types, so read an interface-typed error with `ErrorValue`.
+- `TError` can be an interface, such as `IError`, but the explicit cast `(IError)result` doesn’t compile because C# ignores user-defined conversions to interface types. Read the error with `ErrorValue` instead.
 - If your namespace ends with `State`, refer to the static class as `Moonad.State`.
 </script>
 <script type="text/plain" id="d:choice">
@@ -1193,7 +1193,7 @@ Console.WriteLine((string)result);
 //"Error"
 ```
 
-> **Info:** C# doesn’t allow conversions to interface types, so when `TError` is an interface (e.g. `IError`) use the `ErrorValue` property instead.
+> **Info:** `TError` can be an interface, such as `IError`. Only the explicit cast `(IError)result` doesn’t compile, because C# ignores user-defined conversions to interface types. Read the error with `ErrorValue` instead.
 
 ##### Implicit bool
 
@@ -1487,7 +1487,7 @@ Console.WriteLine((string)result);
 //"Error"
 ```
 
-> **Info:** C# doesn’t allow conversions to interface types, so when `TError` is an interface (e.g. `IError`) use the `ErrorValue` property instead.
+> **Info:** `TError` can be an interface, such as `IError`. Only the explicit cast `(IError)result` doesn’t compile, because C# ignores user-defined conversions to interface types. Read the error with `ErrorValue` instead.
 
 > **Info:** since version 6.0 there is no implicit conversion from `bool`. It used to throw for `false`, so use `Result<TError>.Ok()` to create a successful Result.
 
