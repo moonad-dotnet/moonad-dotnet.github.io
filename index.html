@@ -344,9 +344,9 @@ PM> Install-Package Moonad
 Since our main goal is to protect the user from `NullReferenceException` we strongly recommend the use of [Nullable Reference Types](https://learn.microsoft.com/en-us/dotnet/csharp/language-reference/builtin-types/nullable-reference-types) on any project which uses this lib.
 </script>
 <script type="text/plain" id="d:migration">
-# Migrating to 6.0
+# Migrating to 6.x
 
-Moonad 6.0 brings the API closer to F#, removes conversions that could fail without warning and makes `Choice` allocation-free. Some of these changes break source compatibility. This page lists each one with the code to use instead.
+Moonad 6.0 brings the API closer to F#, removes conversions that could fail without warning and makes `Choice` allocation-free. Some of these changes break source compatibility. This page lists each change in the 6.x series with the code to use instead, starting with 6.0 and followed by the later releases.
 
 #### Conversions that can fail are explicit
 
@@ -476,6 +476,22 @@ choice.Match(
 - `Option<T>` implements `IEquatable<Option<T>>`, and `==` accepts `null`.
 - `ValueOption.Flatten` can be called on any expression, e.g. `GetOption().Flatten()`.
 - `GetHashCode` no longer throws on `default` Result instances.
+
+#### 6.0.1: nullable values and Option<T>
+
+The implicit conversion to `Option<T>` takes `T` instead of `T?`. A `null` still becomes `None` at run time, but with nullable reference types enabled the compiler warns (`CS8604`) when you pass a value that may be `null`. Convert those values with `ToOption()`:
+
+```c#
+string? name = lib.GetName();
+
+// 6.0
+Option<string> option = name;
+
+// 6.0.1
+Option<string> option = name.ToOption();
+```
+
+Values you know exist can keep using the implicit conversion, e.g. `Option<string> known = "Moonad";`. If your project treats warnings as errors, this change is required.
 
 #### Known limitations
 
@@ -3560,7 +3576,7 @@ State<GameState, Unit> CheckGameOver() =>
     }
     return {title:title,html:out,toc:toc};
   }
-  var NAV=[['monads','What are Monads?',0],['install','Installing Moonad',0],['migration','Migrating to 6.0',0],
+  var NAV=[['monads','What are Monads?',0],['install','Installing Moonad',0],['migration','Migrating to 6.x',0],
     ['choice','Choice',0],['choice/choicet2','Choice<T1, T2>',1],['choice/choicet3','Choice<T1, T2, T3>',1],['choice/choicet4','Choice<T1, T2, T3, T4>',1],['choice/choicet5','Choice<T1, T2, T3, T4, T5>',1],
     ['result','Result',0],['result/result','Result',1],['result/resultte','Result<TResult, TError>',1],['result/resulte','Result<TError>',1],
     ['option','Option',0],['option/option','Option<T>',1],
@@ -3569,7 +3585,7 @@ State<GameState, Unit> CheckGameOver() =>
   var DESC={
     'monads':'A monad wraps a generic type T, lets you manipulate it, and always returns a new wrapper.',
     'install':'Add the NuGet package with the .NET CLI or the Package Manager Console.',
-    'migration':'What changed in version 6.0 and how to update your code.',
+    'migration':'What changed in the 6.x versions and how to update your code.',
     'choice':'One of two or more inner types, known as Either in other languages.',
     'result':'The outcome of an operation: success or error, with an optional value or error.',
     'option':'The presence or absence of a value, so null never reaches your code.',
