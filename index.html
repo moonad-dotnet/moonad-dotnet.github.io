@@ -493,6 +493,10 @@ Option<string> option = name.ToOption();
 
 Values you know exist can keep using the implicit conversion, e.g. `Option<string> known = "Moonad";`. If your project treats warnings as errors, this change is required.
 
+#### 6.1.0: async support for Result
+
+This release only adds features, so no changes are needed. `Result<TResult, TError>` gained `BindAsync`, `MapAsync` and `MapErrorAsync`, also available as extensions on `Task<Result<TResult, TError>>`. See [Result<TResult, TError>](#/docs/result/resultte) for details.
+
 #### Known limitations
 
 - `Result<T, T>` and `Choice<T, T>` can’t use the implicit conversions, which are ambiguous. Use `Ok` and `Error` for results.
@@ -1475,6 +1479,50 @@ Result<int, IError> result = new CustomError("Error");
 Console.Write(result.ToValueOption());
 //ValueOption<TResult>.None
 ```
+
+#### Async Methods
+
+Since version 6.1.0 these methods keep a chain of asynchronous operations fluent. As with `Bind`, the chain stops at the first error and the remaining functions are not called.
+
+##### BindAsync<U> (Func<TResult, Task<Result<U, TError>>>)
+
+Executes an asynchronous function over a Result, taking its `TResult`, to return a `Task<Result<U, TError>>`. If the Result is an Error, returns it without calling the function.
+
+```c#
+Result<User, IError> result = user;
+Result<Order, IError> order = await result.BindAsync(orders.CreateAsync);
+```
+
+##### MapAsync<U> (Func<TResult, Task<U>>)
+
+As `Map`, but with an asynchronous function.
+
+```c#
+Result<int, IError> result = 1;
+Result<User, IError> user = await result.MapAsync(id => users.LoadAsync(id));
+```
+
+##### MapErrorAsync<U> (Func<TError, Task<U>>)
+
+As `MapError`, but with an asynchronous function.
+
+```c#
+Result<int, IError> result = new CustomError("Error");
+Result<int, string> mapped = await result.MapErrorAsync(e => translator.TranslateAsync(e));
+```
+
+##### Extensions on Task<Result<TResult, TError>>
+
+`BindAsync`, `MapAsync` and `MapErrorAsync` are also available on `Task<Result<TResult, TError>>`, taking either synchronous or asynchronous functions. They let you chain the next step without an `await` and an error check at each one.
+
+```c#
+public Task<Result<Receipt, IError>> Checkout(int userId) =>
+    repository.FindAsync(userId)             // Task<Result<User, IError>>
+        .BindAsync(orders.CreateAsync)       // asynchronous function
+        .MapAsync(order => order.Receipt);   // synchronous function
+```
+
+> **Info:** every `await` inside these methods uses `ConfigureAwait(false)`, as recommended for libraries.
 </script>
 <script type="text/plain" id="d:result/resulte">
 # Result<TError>
