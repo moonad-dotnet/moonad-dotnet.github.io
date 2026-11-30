@@ -1596,17 +1596,31 @@ This is a type to represent the presence or absence of a `T` value. If `T` is nu
 
 #### Operators
 
-##### Implicit Option<T> (T?)
+##### Implicit Option<T> (T)
 
-Allows the client to set the T value to an Option.
+Allows the client to set the T value to an Option. Use it for values you know exist.
 
 ```c#
 Option<int> option = 1;
-//Some<int> 1
+//Some 1
 
-Option<int> option = null;
-//None
+Option<string> name = "Moonad";
+//Some Moonad
 ```
+
+For values that may be `null`, use the `ToOption` extension method (described at the end of this page) instead. The implicit conversion still turns a `null` into `None` at run time, but with nullable reference types enabled the compiler warns (`CS8604`) when you pass a value that may be `null`.
+
+```c#
+string? name = lib.GetName(); //returns null
+
+Option<string> option = name.ToOption();
+//None, no warning
+
+Option<string> implicitOption = name;
+//None, but warning CS8604
+```
+
+> **Info:** since version 6.0.1 the implicit conversion takes `T` instead of `T?`. If your project treats warnings as errors, switch conversions from nullable values to `ToOption()`.
 
 ##### Explicit T
 
@@ -1885,7 +1899,7 @@ Console.Write(option.ToList().Count);
 
 ##### ToOption
 
-Returns `Some` if `T` is not `null`, or a `None` if so.
+Returns `Some` if `T` is not `null`, or a `None` if so. This is the recommended way to convert values that may be `null`, such as the result of a 3rd party method. It works with nullable reference types (`string?`) and nullable value types (`int?`).
 
 ```c#
 var myString = "Option!";
